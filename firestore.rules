@@ -1,0 +1,40 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isOwner(ownerId) {
+      return signedIn() && request.auth.uid == ownerId;
+    }
+
+    // User profile: owner can read it and edit name/date-of-birth only.
+    // Credits and email are NOT client-writable — only Cloud Functions
+    // (Admin SDK, which bypasses these rules) may change them.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if false; // created server-side by ensureProfile
+      allow update: if isOwner(userId)
+        && request.resource.data.credits == resource.data.credits
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if false;
+    }
+
+    // Saved prompts: full owner-only access.
+    match /prompts/{promptId} {
+      allow read, delete: if isOwner(resource.data.ownerId);
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update: if isOwner(resource.data.ownerId)
+        && request.resource.data.ownerId == resource.data.ownerId;
+    }
+
+    // Videos: owner can read. Creation/status/deletion go through
+    // Cloud Functions so credits and Veo operations stay server-side.
+    match /videos/{videoId} {
+      allow read: if isOwner(resource.data.ownerId);
+      allow create, update, delete: if false;
+    }
+  }
+}

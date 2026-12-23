@@ -1,0 +1,297 @@
+/**
+ * Vid Gen — Cloud Functions backend.
+ *
+ * Callable functions used by the React frontend:
+ *   ensureProfile   create the Firestore user profile with 50 credits (once)
+ *   generatePrompt  Gemini API: basic idea -> detailed prompt        (1 credit)
+ *   generateVideo   Vertex AI Veo 3.1 Lite/Fast: start generation   (5 credits, reserved)
+ *   getVideoStatus  poll the Veo operation; refund credits on failure
+ *   deleteVideo     delete a video document (+ stored file when possible)
+ *
+ * Secrets (GEMINI_API_KEY etc.) come from functions/.env locally or
+ * Firebase secret/environment config in production. They are NEVER
+ * sent to the frontend.
+ */
+const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { setGlobalOptions } = require('firebase-functions/v2');
+const admin = require('firebase-admin');
+const { GoogleAuth } = require('google-auth-library');
+const { Storage } = require('@google-cloud/storage');
+const { moderateText } = require('./moderation');
+
+admin.initializeApp();
+setGlobalOptions({ region: 'us-central1', maxInstances: 10 });
+
+const db = admin.firestore();
+const STARTING_CREDITS = 50;
+const PROMPT_COST = 1;
+const VIDEO_COST = 5;
+
+function requireAuth(request) {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  return request.auth.uid;
+}
+
+/** Reserve/deduct credits atomically. Throws if balance is too low. */
+async function deductCredits(uid, cost) {
+  const ref = db.collection('users').doc(uid);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpsError('failed-precondition', 'Profile not found. Please sign in again.');
+    const balance = snap.data().credits ?? 0;
+    if (balance < cost) {
+      throw new HttpsError('failed-precondition', `Not enough credits. This needs ${cost} but you have ${balance}.`);
+    }
+    tx.update(ref, { credits: balance - cost });
+    return balance - cost;
+  });
+}
+
+async function refundCredits(uid, cost) {
+  await db.collection('users').doc(uid).update({
+    credits: admin.firestore.FieldValue.increment(cost),
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Profile                                                             */
+/* ------------------------------------------------------------------ */
+
+exports.ensureProfile = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const ref = db.collection('users').doc(uid);
+  const snap = await ref.get();
+  if (snap.exists) return { created: false, credits: snap.data().credits ?? 0 };
+
+  const { firstName = '', lastName = '', dateOfBirth = '' } = request.data || {};
+  await ref.set({
+    firstName: String(firstName).slice(0, 60),
+    lastName: String(lastName).slice(0, 60),
+    email: request.auth.token.email || '',
+    dateOfBirth: String(dateOfBirth).slice(0, 10),
+    credits: STARTING_CREDITS,
+    createdAt: Date.now(),
+  });
+  return { created: true, credits: STARTING_CREDITS };
+});
+
+/* ------------------------------------------------------------------ */
+/* Prompt generation (Gemini API)                                      */
+/* ------------------------------------------------------------------ */
+
+exports.generatePrompt = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const idea = String((request.data || {}).idea || '').trim();
+  if (!idea) throw new HttpsError('invalid-argument', 'Please describe your idea first.');
+  if (idea.length > 500) throw new HttpsError('invalid-argument', 'Idea is too long (max 500 characters).');
+
+  const check = moderateText(idea);
+  if (!check.allowed) throw new HttpsError('invalid-argument', check.reason); // no credits spent
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new HttpsError('failed-precondition', 'GEMINI_API_KEY is not configured on the server.');
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+
+  const credits = await deductCredits(uid, PROMPT_COST);
+  try {
+    const instruction = [
+      'You are an expert video prompt writer for an AI video generator (Veo).',
+      'Turn the user\'s basic idea into ONE detailed, ready-to-use video prompt.',
+      'Cover all of these, each on its own labelled line:',
+      'Scene, Subject & action, Setting, Dialogue (one short natural line if the subject speaks, otherwise state no dialogue),',
+      'Music & sound, Camera (angle and movement), Lighting, Style.',
+      'Keep it vivid but concise (under 220 words). Output only the prompt, no introduction.',
+      '',
+      `Idea: ${idea}`,
+    ].join('\n');
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: instruction }] }] }),
+      },
+    );
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Gemini API error ${res.status}: ${detail.slice(0, 300)}`);
+    }
+    const data = await res.json();
+    const prompt = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
+    if (!prompt) throw new Error('Gemini returned an empty prompt.');
+    return { prompt, credits };
+  } catch (err) {
+    await refundCredits(uid, PROMPT_COST); // release reserved credits on failure
+    throw new HttpsError('internal', `Prompt generation failed and your credit was refunded. ${err.message}`);
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Video generation (Vertex AI Veo 3.1)                                */
+/* ------------------------------------------------------------------ */
+
+async function vertexAccessToken() {
+  // Uses the Cloud Functions service account (Application Default Credentials).
+  const auth = new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
+  const client = await auth.getClient();
+  const { token } = await client.getAccessToken();
+  if (!token) throw new Error('Could not obtain a Google Cloud access token.');
+  return token;
+}
+
+function vertexConfig(modelChoice) {
+  const project = process.env.GOOGLE_CLOUD_PROJECT;
+  const region = process.env.VERTEX_REGION || 'us-central1';
+  const model = modelChoice === 'fast'
+    ? (process.env.VEO_MODEL_FAST || 'veo-3.1-fast-generate-001')
+    : (process.env.VEO_MODEL_LITE || 'veo-3.1-lite-generate-001');
+  const outputGcsUri = process.env.VEO_OUTPUT_GCS_URI;
+  if (!project) throw new HttpsError('failed-precondition', 'GOOGLE_CLOUD_PROJECT is not configured on the server.');
+  if (!outputGcsUri) throw new HttpsError('failed-precondition', 'VEO_OUTPUT_GCS_URI is not configured on the server.');
+  const base = `https://${region}-aiplatform.googleapis.com/v1/projects/${project}/locations/${region}/publishers/google/models/${model}`;
+  return { base, model, outputGcsUri };
+}
+
+exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
+  const uid = requireAuth(request);
+  const data = request.data || {};
+  const prompt = String(data.prompt || '').trim();
+  const model = data.model === 'fast' ? 'fast' : 'lite';
+  const aspectRatio = data.aspectRatio === '9:16' ? '9:16' : '16:9';
+  const durationSeconds = [4, 6, 8].includes(Number(data.durationSeconds)) ? Number(data.durationSeconds) : 8;
+
+  if (prompt.length < 10) throw new HttpsError('invalid-argument', 'Please write a more detailed prompt.');
+  if (prompt.length > 2000) throw new HttpsError('invalid-argument', 'Prompt is too long (max 2000 characters).');
+
+  const check = moderateText(prompt);
+  if (!check.allowed) throw new HttpsError('invalid-argument', check.reason); // no credits spent
+
+  const { base, model: modelId, outputGcsUri } = vertexConfig(model);
+  await deductCredits(uid, VIDEO_COST); // reserve credits
+
+  const videoRef = db.collection('videos').doc();
+  try {
+    const token = await vertexAccessToken();
+    const res = await fetch(`${base}:predictLongRunning`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instances: [{ prompt }],
+        parameters: {
+          aspectRatio,
+          durationSeconds,
+          generateAudio: true,
+          storageUri: outputGcsUri,
+          sampleCount: 1,
+        },
+      }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Vertex AI error ${res.status}: ${detail.slice(0, 300)}`);
+    }
+    const operation = await res.json();
+    if (!operation.name) throw new Error('Vertex AI did not return an operation name.');
+
+    await videoRef.set({
+      ownerId: uid,
+      prompt,
+      model,
+      modelId,
+      aspectRatio,
+      durationSeconds,
+      status: 'processing',
+      demo: false,
+      operationName: operation.name,
+      creditsCharged: VIDEO_COST,
+      refunded: false,
+      createdAt: Date.now(),
+    });
+    return { videoId: videoRef.id, operationName: operation.name };
+  } catch (err) {
+    await refundCredits(uid, VIDEO_COST);
+    throw new HttpsError('internal', `Video generation could not start and your credits were refunded. ${err.message}`);
+  }
+});
+
+exports.getVideoStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
+  const uid = requireAuth(request);
+  const videoId = String((request.data || {}).videoId || '');
+  const ref = db.collection('videos').doc(videoId);
+  const snap = await ref.get();
+  if (!snap.exists || snap.data().ownerId !== uid) {
+    throw new HttpsError('not-found', 'Video not found.');
+  }
+  const video = snap.data();
+  if (video.status === 'completed') return { status: 'completed', video: { id: videoId, ...video } };
+  if (video.status === 'failed') return { status: 'failed', error: video.error || 'Generation failed.' };
+
+  const { base } = vertexConfig(video.model);
+  const token = await vertexAccessToken();
+  const res = await fetch(`${base}:fetchPredictOperation`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ operationName: video.operationName }),
+  });
+  if (!res.ok) {
+    // Transient polling error: report still-processing so the client retries.
+    return { status: 'processing' };
+  }
+  const operation = await res.json();
+  if (!operation.done) return { status: 'processing' };
+
+  if (operation.error) {
+    const message = operation.error.message || 'Veo generation failed.';
+    await ref.update({ status: 'failed', error: message });
+    if (!video.refunded) {
+      await refundCredits(uid, video.creditsCharged || VIDEO_COST);
+      await ref.update({ refunded: true });
+    }
+    return { status: 'failed', error: `${message} Your credits were refunded.` };
+  }
+
+  const generated = operation.response?.videos?.[0] || operation.response?.predictions?.[0];
+  const gcsUri = generated?.gcsUri;
+  if (!gcsUri) return { status: 'processing' };
+
+  // Time-limited signed URL so the owner can preview/download the MP4.
+  let videoUrl = '';
+  try {
+    const match = gcsUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
+    if (match) {
+      const [signed] = await new Storage()
+        .bucket(match[1])
+        .file(match[2])
+        .getSignedUrl({ action: 'read', expires: Date.now() + 7 * 24 * 60 * 60 * 1000 });
+      videoUrl = signed;
+    }
+  } catch (err) {
+    console.warn('Could not sign video URL:', err.message);
+  }
+
+  const completed = { status: 'completed', gcsUri, videoUrl };
+  await ref.update(completed);
+  return { status: 'completed', video: { id: videoId, ...video, ...completed } };
+});
+
+exports.deleteVideo = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const videoId = String((request.data || {}).videoId || '');
+  const ref = db.collection('videos').doc(videoId);
+  const snap = await ref.get();
+  if (!snap.exists || snap.data().ownerId !== uid) {
+    throw new HttpsError('not-found', 'Video not found.');
+  }
+  const gcsUri = snap.data().gcsUri;
+  if (gcsUri) {
+    try {
+      const match = gcsUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
+      if (match) await new Storage().bucket(match[1]).file(match[2]).delete();
+    } catch (err) {
+      console.warn('Could not delete stored video file:', err.message);
+    }
+  }
+  await ref.delete();
+  return { deleted: true };
+});

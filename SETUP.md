@@ -1,0 +1,141 @@
+# Vid Gen — Setup Guide (real mode)
+
+This guide is for Muhammad, the project owner. Demo mode needs none of this:
+just `npm install && npm run dev`.
+
+Real mode needs three things that only you can create, because they are tied
+to your own accounts and billing:
+
+1. A **Firebase project** (Auth, Firestore, Storage, Hosting, Cloud Functions)
+2. A **Gemini API key** (prompt generation)
+3. A **Google Cloud project with Vertex AI + billing** (Veo video generation)
+
+> ⚠️ **Cost warning — read first**
+> - **Veo is paid. There is no general free tier.** Veo 3.1 Lite was about
+>   **$0.05 per second** for 720p with audio when checked in Dec 2026, so one
+>   8-second clip costs roughly **$0.40**. Fast costs more. Prices and model
+>   availability change — always confirm current pricing in the Google Cloud
+>   console before generating, and set a **budget alert** (step 3).
+> - Cloud Functions and Cloud Storage require Firebase's **Blaze
+>   (pay-as-you-go)** plan. Blaze still includes no-cost quotas, but usage
+>   beyond them is billed to your card.
+> - Gemini text models have had a free tier with rate limits; check current
+>   terms in Google AI Studio.
+> - **Never** put API keys in frontend code, in `.env.local`, in GitHub, or in
+>   chat. The Gemini key goes only in `functions/.env` (git-ignored).
+
+---
+
+## Step 1 — Firebase project
+
+1. Go to <https://console.firebase.google.com> → **Add project** → name it
+   e.g. `vid-gen` → create.
+2. In the project, click the **Web** icon (`</>`) to register a web app.
+   Copy the config values (`apiKey`, `authDomain`, `projectId`,
+   `storageBucket`, `messagingSenderId`, `appId`).
+3. In this repo: copy `.env.example` to **`.env.local`** and paste those
+   values into the `VITE_FIREBASE_*` variables. (These are public web config
+   values, not secrets — but `.env.local` is git-ignored anyway.)
+4. Enable services in the Firebase console:
+   - **Authentication** → Get started → enable **Email/Password** sign-in.
+   - **Firestore Database** → Create database → production mode.
+   - **Storage** → Get started.
+   - **Hosting** → Get started.
+5. Upgrade the project to the **Blaze plan** (required for Cloud Functions
+   and Storage). Set a budget alert when prompted.
+
+## Step 2 — Gemini API key (prompt generation)
+
+1. Go to <https://aistudio.google.com/apikey> → **Create API key**
+   (choose your Firebase/Google Cloud project if asked).
+2. Copy `functions/.env.example` to **`functions/.env`** and set:
+   ```
+   GEMINI_API_KEY=<your key>
+   GEMINI_MODEL=gemini-2.5-flash
+   ```
+   `functions/.env` is git-ignored. Never commit it.
+
+## Step 3 — Google Cloud Vertex AI + Veo (video generation)
+
+1. Go to <https://console.cloud.google.com> and select the **same project**
+   as Firebase (Firebase projects are Google Cloud projects).
+2. **Billing** → link a billing account. Then **Billing → Budgets & alerts**
+   → create a small budget (e.g. $10) with email alerts. Do this *before*
+   generating any video.
+3. **APIs & Services → Library** → enable **Vertex AI API**.
+4. Confirm Veo access and current model IDs/pricing in **Vertex AI →
+   Model Garden** (search "Veo"). If the IDs differ from the defaults, update
+   `VEO_MODEL_LITE` / `VEO_MODEL_FAST` in `functions/.env`.
+5. Create a storage bucket for finished videos:
+   **Cloud Storage → Buckets → Create** (e.g. `vid-gen-videos`), then set in
+   `functions/.env`:
+   ```
+   GOOGLE_CLOUD_PROJECT=<your project id>
+   VERTEX_REGION=us-central1
+   VEO_OUTPUT_GCS_URI=gs://vid-gen-videos/output/
+   ```
+6. Make sure the Cloud Functions service account can use Vertex AI and the
+   bucket: **IAM** → the `…@appspot.gserviceaccount.com` /
+   compute service account used by Functions needs roles
+   **Vertex AI User** and **Storage Object Admin** on that bucket.
+   (In many fresh projects the default service account already has broad
+   access; tighten it if you can.)
+
+## Step 4 — Install tools and deploy
+
+```bash
+npm install                 # frontend dependencies
+npm install -g firebase-tools
+firebase login
+firebase use --add          # select your Firebase project
+cd functions && npm install && cd ..
+```
+
+Deploy everything (rules, functions, hosting):
+
+```bash
+npm run build
+firebase deploy
+```
+
+Or piece by piece:
+
+```bash
+firebase deploy --only firestore:rules,storage
+firebase deploy --only functions
+npm run build && firebase deploy --only hosting
+```
+
+Firebase prints your live URL, e.g. `https://vid-gen.web.app`.
+
+## Step 5 — Test real mode
+
+1. Open the deployed site (or run `npm run dev` with `.env.local` filled in —
+   the amber **Demo mode** badge should be gone).
+2. Sign up → check your inbox for the verification email → you should start
+   with **50 credits**.
+3. Generate a prompt (costs 1 credit) — this uses Gemini.
+4. Send it to Video Generation and generate with **Veo 3.1 Lite**
+   (costs 5 credits and real money — about $0.40 for 8s at Dec 2026 pricing).
+   Generation takes a few minutes; the preview then offers download/share.
+5. Try a blocked request (e.g. asking for violent content) — it should be
+   refused **without** spending credits.
+6. Check **Billing → Reports** in Google Cloud after your first video so
+   there are no surprises.
+
+## Troubleshooting
+
+| Problem | Likely cause |
+|---|---|
+| "Demo mode" badge still shows | `.env.local` missing/incomplete, or dev server not restarted after editing it |
+| `GEMINI_API_KEY is not configured` | `functions/.env` missing, or functions not redeployed after editing |
+| Video fails immediately, credits refunded | Vertex AI API not enabled, billing not linked, wrong model ID/region, or service account lacks Vertex AI User role — check `firebase functions:log` |
+| Permission denied in Firestore | Rules not deployed (`firebase deploy --only firestore:rules`) |
+| Verification/reset emails not arriving | Check spam; confirm Email/Password provider is enabled in Firebase Auth |
+
+## What stays your responsibility
+
+- Your Firebase/Google Cloud accounts, billing card and budget alerts
+- Keeping `functions/.env` secret and out of Git
+- Confirming current Veo/Gemini pricing and model availability before demos
+- Deciding Lite vs Fast as the default model (Lite is the proposed default)

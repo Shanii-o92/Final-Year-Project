@@ -1,0 +1,15 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Generated videos live under videos/{userId}/... — owner-only.
+    // (Veo output may also go to a separate GCS bucket configured in
+    // functions/.env; that bucket is accessed via signed URLs only.)
+    match /videos/{userId}/{fileName} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false; // uploads happen server-side only
+    }
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

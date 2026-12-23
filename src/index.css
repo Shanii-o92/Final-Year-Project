@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-ink text-slate-100 antialiased;
+  background-image:
+    radial-gradient(900px 500px at 15% -10%, rgba(124, 58, 237, 0.28), transparent 60%),
+    radial-gradient(800px 480px at 90% 0%, rgba(236, 72, 153, 0.18), transparent 60%),
+    radial-gradient(700px 500px at 50% 110%, rgba(59, 130, 246, 0.16), transparent 60%);
+  background-attachment: fixed;
+  min-height: 100vh;
+}
+
+.gradient-text {
+  @apply bg-clip-text text-transparent;
+  background-image: linear-gradient(90deg, #a78bfa, #f472b6, #60a5fa);
+}
+
+.gradient-btn {
+  background-image: linear-gradient(90deg, #7c3aed, #db2777);
+}
+.gradient-btn:hover:not(:disabled) { filter: brightness(1.12); }
+.gradient-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.card {
+  @apply rounded-2xl border border-white/10 bg-panel/80 shadow-xl shadow-black/30 backdrop-blur;
+}
+
+.input {
+  @apply w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-slate-100
+    placeholder:text-slate-500 outline-none transition
+    focus:border-violet-400 focus:ring-2 focus:ring-violet-500/40;
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.toast-in { animation: toast-in 0.2s ease-out; }
+
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.pulse-soft { animation: pulse-soft 1.4s ease-in-out infinite; }
