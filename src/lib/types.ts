@@ -31,6 +31,10 @@ export interface VideoItem {
   /** True when produced by the local demo simulator, not a real AI model. */
   demo: boolean;
   videoUrl?: string;
+  /** Cloudinary-derived JPG thumbnail (real mode). */
+  thumbnailUrl?: string;
+  /** Cloudinary public_id of the stored video file (real mode). */
+  cloudinaryPublicId?: string;
   error?: string;
   createdAt: number;
 }

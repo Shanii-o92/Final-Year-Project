@@ -836,11 +836,12 @@ function VideoPreviewView({ video, onRegenerate, onDelete, onNew, notify }: {
   const ext = isWebm ? 'webm' : 'mp4';
 
   const share = async () => {
-    const shareData = { title: 'Vid Gen video', text: `Generated with Vid Gen: ${video.prompt.slice(0, 140)}` };
+    const shareData: ShareData = { title: 'Vid Gen video', text: `Generated with Vid Gen: ${video.prompt.slice(0, 140)}` };
+    if (video.videoUrl?.startsWith('http')) shareData.url = video.videoUrl;
     try {
       if (navigator.share) await navigator.share(shareData);
       else {
-        await navigator.clipboard.writeText(`${shareData.text}`);
+        await navigator.clipboard.writeText(shareData.url ? `${shareData.text} ${shareData.url}` : `${shareData.text}`);
         notify('success', 'Share text copied. Download the video to share the file itself.');
       }
     } catch { /* user cancelled share sheet */ }
@@ -861,6 +862,7 @@ function VideoPreviewView({ video, onRegenerate, onDelete, onNew, notify }: {
         {video.videoUrl ? (
           <video
             src={video.videoUrl}
+            poster={video.thumbnailUrl}
             controls
             autoPlay
             loop
@@ -973,7 +975,9 @@ function LibraryView({ openVideo, usePrompt, navigate, notify }: {
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {videos?.map((v) => (
               <article key={v.id} className="card overflow-hidden">
-                {v.videoUrl ? (
+                {v.thumbnailUrl ? (
+                  <img src={v.thumbnailUrl} alt="Video thumbnail" loading="lazy" className="aspect-video w-full bg-black object-cover" />
+                ) : v.videoUrl ? (
                   <video src={v.videoUrl} muted playsInline preload="metadata" className="aspect-video w-full bg-black object-cover" aria-label="Video thumbnail" />
                 ) : (
                   <div className="flex aspect-video items-center justify-center bg-black/60 text-slate-500">Processing…</div>

@@ -1,13 +1,10 @@
 rules_version = '2';
+// LEGACY / UNUSED: generated-video files are stored on Cloudinary, not
+// Firebase Storage (see SETUP.md). This file is kept only because the
+// repository history already contains it; firebase.json no longer
+// references it. Everything is denied.
 service firebase.storage {
   match /b/{bucket}/o {
-    // Generated videos live under videos/{userId}/... — owner-only.
-    // (Veo output may also go to a separate GCS bucket configured in
-    // functions/.env; that bucket is accessed via signed URLs only.)
-    match /videos/{userId}/{fileName} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow write: if false; // uploads happen server-side only
-    }
     match /{allPaths=**} {
       allow read, write: if false;
     }

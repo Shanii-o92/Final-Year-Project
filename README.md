@@ -34,7 +34,7 @@ Vid Gen is a web application that turns a basic idea into a video in two workflo
 | Frontend | React + Vite + TypeScript + Tailwind CSS |
 | Authentication | Firebase Authentication |
 | Database | Cloud Firestore |
-| File storage | Cloud Storage for Firebase / Google Cloud Storage |
+| Video file storage | Cloudinary (free plan) — files + thumbnails; Firestore keeps only metadata |
 | Backend | Cloud Functions for Firebase (Node.js) |
 | Prompt generation | Google Gemini API (server-side only) |
 | Video generation | Veo 3.1 Lite (Fast optional) via Google Cloud Vertex AI |
@@ -62,7 +62,7 @@ supervisor before paid services are configured.
 ## Real mode
 
 Add your Firebase web config to `.env.local` (see `.env.example`) and deploy
-the Cloud Functions with your Gemini / Vertex AI settings. Full step-by-step
+the Cloud Functions with your Gemini / Vertex AI / Cloudinary settings. Full step-by-step
 instructions, including costs and billing warnings, are in **[SETUP.md](SETUP.md)**.
 
 In real mode:
@@ -72,8 +72,12 @@ In real mode:
   Credits are **not client-writable** (see `firestore.rules`); only the
   Cloud Functions change them, inside transactions.
 - `functions/index.js` calls the Gemini API for prompts and Vertex AI
-  Veo 3.1 for videos. API keys live only on the server (`functions/.env`),
-  never in frontend code.
+  Veo 3.1 for videos. Veo returns the finished MP4 inline; the function
+  uploads it to **Cloudinary** (signed upload, folder `vid-gen/<uid>`) and
+  stores the Cloudinary URL + derived JPG thumbnail on the Firestore video
+  record. Deleting a video also destroys the Cloudinary asset. API keys and
+  the Cloudinary secret live only on the server (`functions/.env`), never in
+  frontend code.
 
 ## Project structure
 
@@ -93,7 +97,7 @@ functions/
   moderation.js         Server-side moderation
 firebase.json           Hosting / Functions / rules configuration
 firestore.rules         Owner-only access; credits not client-writable
-storage.rules           Owner-only video file access
+storage.rules           Legacy/unused (videos are stored on Cloudinary)
 SETUP.md                Step-by-step real-mode setup for the project owner
 ```
 
@@ -109,6 +113,7 @@ npm run preview  # preview the production build locally
 ## Notes on status
 
 The application code is complete for both demo and real modes. Real AI
-generation requires the project owner's own Firebase project, Gemini API key
-and Google Cloud billing for Vertex AI/Veo — see SETUP.md. Veo is a paid
+generation requires the project owner's own Firebase project, Gemini API key,
+Google Cloud billing for Vertex AI/Veo, and a free Cloudinary account for
+video storage — see SETUP.md. Veo is a paid
 service with no general free tier, so check current pricing before enabling it.

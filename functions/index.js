@@ -5,8 +5,9 @@
  *   ensureProfile   create the Firestore user profile with 50 credits (once)
  *   generatePrompt  Gemini API: basic idea -> detailed prompt        (1 credit)
  *   generateVideo   Vertex AI Veo 3.1 Lite/Fast: start generation   (5 credits, reserved)
- *   getVideoStatus  poll the Veo operation; refund credits on failure
- *   deleteVideo     delete a video document (+ stored file when possible)
+ *   getVideoStatus  poll the Veo operation, upload the finished MP4 to
+ *                   Cloudinary; refund credits on failure
+ *   deleteVideo     delete a video document + its Cloudinary asset
  *
  * Secrets (GEMINI_API_KEY etc.) come from functions/.env locally or
  * Firebase secret/environment config in production. They are NEVER
@@ -16,7 +17,7 @@ const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { setGlobalOptions } = require('firebase-functions/v2');
 const admin = require('firebase-admin');
 const { GoogleAuth } = require('google-auth-library');
-const { Storage } = require('@google-cloud/storage');
+const crypto = require('crypto');
 const { moderateText } = require('./moderation');
 
 admin.initializeApp();
@@ -146,11 +147,95 @@ function vertexConfig(modelChoice) {
   const model = modelChoice === 'fast'
     ? (process.env.VEO_MODEL_FAST || 'veo-3.1-fast-generate-001')
     : (process.env.VEO_MODEL_LITE || 'veo-3.1-lite-generate-001');
-  const outputGcsUri = process.env.VEO_OUTPUT_GCS_URI;
   if (!project) throw new HttpsError('failed-precondition', 'GOOGLE_CLOUD_PROJECT is not configured on the server.');
-  if (!outputGcsUri) throw new HttpsError('failed-precondition', 'VEO_OUTPUT_GCS_URI is not configured on the server.');
   const base = `https://${region}-aiplatform.googleapis.com/v1/projects/${project}/locations/${region}/publishers/google/models/${model}`;
-  return { base, model, outputGcsUri };
+  return { base, model };
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Cloudinary video storage                                            */
+/* ------------------------------------------------------------------ */
+
+function cloudinaryConfig() {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+  const apiKey = process.env.CLOUDINARY_API_KEY;
+  const apiSecret = process.env.CLOUDINARY_API_SECRET;
+  if (!cloudName || !apiKey || !apiSecret) return null;
+  return { cloudName, apiKey, apiSecret };
+}
+
+function requireCloudinary() {
+  const cfg = cloudinaryConfig();
+  if (!cfg) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Cloudinary is not configured on the server (CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET).',
+    );
+  }
+  return cfg;
+}
+
+/** Cloudinary signed-request signature: sorted params + API secret, SHA-1. */
+function cloudinarySignature(params, apiSecret) {
+  const toSign = Object.keys(params)
+    .sort()
+    .map((k) => `${k}=${params[k]}`)
+    .join('&');
+  return crypto.createHash('sha1').update(toSign + apiSecret).digest('hex');
+}
+
+/**
+ * Upload MP4 bytes to Cloudinary (signed upload, no SDK needed).
+ * Returns { publicId, videoUrl, thumbnailUrl }.
+ */
+async function uploadVideoToCloudinary(cfg, uid, videoId, base64) {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const folder = `vid-gen/${uid}`;
+  const params = { folder, overwrite: 'true', public_id: videoId, timestamp };
+  const form = new FormData();
+  form.append('file', new Blob([Buffer.from(base64, 'base64')], { type: 'video/mp4' }), `${videoId}.mp4`);
+  form.append('api_key', cfg.apiKey);
+  form.append('timestamp', String(timestamp));
+  form.append('folder', folder);
+  form.append('public_id', videoId);
+  form.append('overwrite', 'true');
+  form.append('signature', cloudinarySignature(params, cfg.apiSecret));
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/video/upload`, {
+    method: 'POST',
+    body: form,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.secure_url) {
+    // Do not echo provider details/secrets to the client.
+    throw new Error(`Cloudinary upload failed (HTTP ${res.status}).`);
+  }
+  const publicId = data.public_id || `${folder}/${videoId}`;
+  // Derived JPG thumbnail from the 1-second frame of the stored video.
+  const thumbnailUrl = data.secure_url
+    .replace('/video/upload/', '/video/upload/so_1/')
+    .replace(/\.[^.]+$/, '.jpg');
+  return { publicId, videoUrl: data.secure_url, thumbnailUrl };
+}
+
+/** Destroy a Cloudinary video asset. Missing assets are tolerated. */
+async function deleteFromCloudinary(cfg, publicId) {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const params = { public_id: publicId, timestamp };
+  const form = new FormData();
+  form.append('public_id', publicId);
+  form.append('api_key', cfg.apiKey);
+  form.append('timestamp', String(timestamp));
+  form.append('signature', cloudinarySignature(params, cfg.apiSecret));
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/video/destroy`, {
+    method: 'POST',
+    body: form,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || (data.result !== 'ok' && data.result !== 'not found')) {
+    throw new Error(`Cloudinary delete failed (HTTP ${res.status}).`);
+  }
 }
 
 exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
@@ -167,7 +252,8 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
   const check = moderateText(prompt);
   if (!check.allowed) throw new HttpsError('invalid-argument', check.reason); // no credits spent
 
-  const { base, model: modelId, outputGcsUri } = vertexConfig(model);
+  const { base, model: modelId } = vertexConfig(model);
+  requireCloudinary(); // fail before charging if video storage is not configured
   await deductCredits(uid, VIDEO_COST); // reserve credits
 
   const videoRef = db.collection('videos').doc();
@@ -182,7 +268,8 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
           aspectRatio,
           durationSeconds,
           generateAudio: true,
-          storageUri: outputGcsUri,
+          // No storageUri: Vertex returns the MP4 inline (base64), and
+          // getVideoStatus uploads it to Cloudinary.
           sampleCount: 1,
         },
       }),
@@ -215,7 +302,7 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
   }
 });
 
-exports.getVideoStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
+exports.getVideoStatus = onCall({ timeoutSeconds: 300, memory: '512MiB' }, async (request) => {
   const uid = requireAuth(request);
   const videoId = String((request.data || {}).videoId || '');
   const ref = db.collection('videos').doc(videoId);
@@ -251,26 +338,52 @@ exports.getVideoStatus = onCall({ timeoutSeconds: 120 }, async (request) => {
     return { status: 'failed', error: `${message} Your credits were refunded.` };
   }
 
-  const generated = operation.response?.videos?.[0] || operation.response?.predictions?.[0];
-  const gcsUri = generated?.gcsUri;
-  if (!gcsUri) return { status: 'processing' };
-
-  // Time-limited signed URL so the owner can preview/download the MP4.
-  let videoUrl = '';
-  try {
-    const match = gcsUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
-    if (match) {
-      const [signed] = await new Storage()
-        .bucket(match[1])
-        .file(match[2])
-        .getSignedUrl({ action: 'read', expires: Date.now() + 7 * 24 * 60 * 60 * 1000 });
-      videoUrl = signed;
-    }
-  } catch (err) {
-    console.warn('Could not sign video URL:', err.message);
+  // Vertex returns the finished MP4 inline (base64) because no
+  // storageUri was requested. Response shapes vary by API version,
+  // so check the documented variants defensively.
+  const candidates = [
+    operation.response?.videos?.[0],
+    operation.response?.generatedVideos?.[0],
+    operation.response?.predictions?.[0],
+  ].filter(Boolean);
+  let bytesBase64 = '';
+  for (const c of candidates) {
+    bytesBase64 = c.bytesBase64Encoded || c.video?.bytesBase64Encoded || c.encodedVideo || '';
+    if (bytesBase64) break;
   }
 
-  const completed = { status: 'completed', gcsUri, videoUrl };
+  const failAndRefund = async (message) => {
+    await ref.update({ status: 'failed', error: message });
+    if (!video.refunded) {
+      await refundCredits(uid, video.creditsCharged || VIDEO_COST);
+      await ref.update({ refunded: true });
+    }
+    return { status: 'failed', error: `${message} Your credits were refunded.` };
+  };
+
+  if (!bytesBase64) {
+    return failAndRefund('Veo finished but returned no video data.');
+  }
+
+  const cfg = cloudinaryConfig();
+  if (!cfg) {
+    return failAndRefund('Video storage (Cloudinary) is not configured on the server.');
+  }
+
+  let stored;
+  try {
+    stored = await uploadVideoToCloudinary(cfg, uid, videoId, bytesBase64);
+  } catch (err) {
+    console.warn('Cloudinary upload failed:', err.message);
+    return failAndRefund('The generated video could not be stored.');
+  }
+
+  const completed = {
+    status: 'completed',
+    cloudinaryPublicId: stored.publicId,
+    videoUrl: stored.videoUrl,
+    thumbnailUrl: stored.thumbnailUrl,
+  };
   await ref.update(completed);
   return { status: 'completed', video: { id: videoId, ...video, ...completed } };
 });
@@ -283,13 +396,17 @@ exports.deleteVideo = onCall(async (request) => {
   if (!snap.exists || snap.data().ownerId !== uid) {
     throw new HttpsError('not-found', 'Video not found.');
   }
-  const gcsUri = snap.data().gcsUri;
-  if (gcsUri) {
-    try {
-      const match = gcsUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
-      if (match) await new Storage().bucket(match[1]).file(match[2]).delete();
-    } catch (err) {
-      console.warn('Could not delete stored video file:', err.message);
+  const publicId = snap.data().cloudinaryPublicId;
+  if (publicId) {
+    const cfg = cloudinaryConfig();
+    if (cfg) {
+      try {
+        await deleteFromCloudinary(cfg, publicId);
+      } catch (err) {
+        console.warn('Could not delete Cloudinary asset:', err.message);
+      }
+    } else {
+      console.warn('Cloudinary not configured; skipping asset delete for', publicId);
     }
   }
   await ref.delete();

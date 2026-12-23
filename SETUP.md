@@ -3,12 +3,14 @@
 This guide is for Muhammad, the project owner. Demo mode needs none of this:
 just `npm install && npm run dev`.
 
-Real mode needs three things that only you can create, because they are tied
+Real mode needs four things that only you can create, because they are tied
 to your own accounts and billing:
 
-1. A **Firebase project** (Auth, Firestore, Storage, Hosting, Cloud Functions)
+1. A **Firebase project** (Auth, Firestore, Hosting, Cloud Functions)
 2. A **Gemini API key** (prompt generation)
 3. A **Google Cloud project with Vertex AI + billing** (Veo video generation)
+4. A **Cloudinary account** (free) — stores the generated video files and
+   thumbnails; Firestore keeps only the video metadata
 
 > ⚠️ **Cost warning — read first**
 > - **Veo is paid. There is no general free tier.** Veo 3.1 Lite was about
@@ -16,13 +18,19 @@ to your own accounts and billing:
 >   8-second clip costs roughly **$0.40**. Fast costs more. Prices and model
 >   availability change — always confirm current pricing in the Google Cloud
 >   console before generating, and set a **budget alert** (step 3).
-> - Cloud Functions and Cloud Storage require Firebase's **Blaze
->   (pay-as-you-go)** plan. Blaze still includes no-cost quotas, but usage
->   beyond them is billed to your card.
+> - Cloud Functions require Firebase's **Blaze (pay-as-you-go)** plan.
+>   Blaze still includes no-cost quotas, but usage beyond them is billed to
+>   your card. (Video files go to Cloudinary, so Firebase Storage is not
+>   used at all.)
+> - **Cloudinary's free plan** gives 25 credits/month from one shared pool
+>   (1 credit = 1 GB storage **or** 1 GB bandwidth), with no credit card.
+>   That is plenty for this project — hundreds of short clips. Confirm
+>   current terms at <https://cloudinary.com/pricing>.
 > - Gemini text models have had a free tier with rate limits; check current
 >   terms in Google AI Studio.
 > - **Never** put API keys in frontend code, in `.env.local`, in GitHub, or in
->   chat. The Gemini key goes only in `functions/.env` (git-ignored).
+>   chat. The Gemini key and Cloudinary secret go only in `functions/.env`
+>   (git-ignored).
 
 ---
 
@@ -32,17 +40,17 @@ to your own accounts and billing:
    e.g. `vid-gen` → create.
 2. In the project, click the **Web** icon (`</>`) to register a web app.
    Copy the config values (`apiKey`, `authDomain`, `projectId`,
-   `storageBucket`, `messagingSenderId`, `appId`).
+   `messagingSenderId`, `appId`).
 3. In this repo: copy `.env.example` to **`.env.local`** and paste those
    values into the `VITE_FIREBASE_*` variables. (These are public web config
    values, not secrets — but `.env.local` is git-ignored anyway.)
 4. Enable services in the Firebase console:
    - **Authentication** → Get started → enable **Email/Password** sign-in.
    - **Firestore Database** → Create database → production mode.
-   - **Storage** → Get started.
    - **Hosting** → Get started.
-5. Upgrade the project to the **Blaze plan** (required for Cloud Functions
-   and Storage). Set a budget alert when prompted.
+   (No Firebase Storage needed — videos are stored on Cloudinary, step 4.)
+5. Upgrade the project to the **Blaze plan** (required for Cloud Functions).
+   Set a budget alert when prompted.
 
 ## Step 2 — Gemini API key (prompt generation)
 
@@ -66,22 +74,37 @@ to your own accounts and billing:
 4. Confirm Veo access and current model IDs/pricing in **Vertex AI →
    Model Garden** (search "Veo"). If the IDs differ from the defaults, update
    `VEO_MODEL_LITE` / `VEO_MODEL_FAST` in `functions/.env`.
-5. Create a storage bucket for finished videos:
-   **Cloud Storage → Buckets → Create** (e.g. `vid-gen-videos`), then set in
-   `functions/.env`:
+5. Set your project in `functions/.env`:
    ```
    GOOGLE_CLOUD_PROJECT=<your project id>
    VERTEX_REGION=us-central1
-   VEO_OUTPUT_GCS_URI=gs://vid-gen-videos/output/
    ```
-6. Make sure the Cloud Functions service account can use Vertex AI and the
-   bucket: **IAM** → the `…@appspot.gserviceaccount.com` /
-   compute service account used by Functions needs roles
-   **Vertex AI User** and **Storage Object Admin** on that bucket.
+   No storage bucket is needed: Veo returns the finished MP4 inline and the
+   Cloud Function uploads it to Cloudinary (step 4).
+6. Make sure the Cloud Functions service account can use Vertex AI:
+   **IAM** → the `…@appspot.gserviceaccount.com` / compute service account
+   used by Functions needs the **Vertex AI User** role.
    (In many fresh projects the default service account already has broad
    access; tighten it if you can.)
 
-## Step 4 — Install tools and deploy
+## Step 4 — Cloudinary account (video file storage, free)
+
+1. Sign up free at <https://cloudinary.com> (no credit card needed).
+2. Open the Cloudinary **console/dashboard** and copy your **cloud name**,
+   **API key** and **API secret**.
+3. Put them in `functions/.env` (server-side only, git-ignored):
+   ```
+   CLOUDINARY_CLOUD_NAME=<your cloud name>
+   CLOUDINARY_API_KEY=<your api key>
+   CLOUDINARY_API_SECRET=<your api secret>
+   ```
+   Never put the API secret in frontend code, `.env.local`, GitHub or chat.
+4. Generated videos are uploaded to the folder `vid-gen/<userId>` in your
+   Cloudinary account; the app stores the video URL and a derived JPG
+   thumbnail URL in Firestore. Deleting a video in the app also deletes the
+   Cloudinary file.
+
+## Step 5 — Install tools and deploy
 
 ```bash
 npm install                 # frontend dependencies
@@ -101,14 +124,14 @@ firebase deploy
 Or piece by piece:
 
 ```bash
-firebase deploy --only firestore:rules,storage
+firebase deploy --only firestore:rules
 firebase deploy --only functions
 npm run build && firebase deploy --only hosting
 ```
 
 Firebase prints your live URL, e.g. `https://vid-gen.web.app`.
 
-## Step 5 — Test real mode
+## Step 6 — Test real mode
 
 1. Open the deployed site (or run `npm run dev` with `.env.local` filled in —
    the amber **Demo mode** badge should be gone).
@@ -129,13 +152,15 @@ Firebase prints your live URL, e.g. `https://vid-gen.web.app`.
 |---|---|
 | "Demo mode" badge still shows | `.env.local` missing/incomplete, or dev server not restarted after editing it |
 | `GEMINI_API_KEY is not configured` | `functions/.env` missing, or functions not redeployed after editing |
-| Video fails immediately, credits refunded | Vertex AI API not enabled, billing not linked, wrong model ID/region, or service account lacks Vertex AI User role — check `firebase functions:log` |
+| Video fails immediately, credits refunded | Vertex AI API not enabled, billing not linked, wrong model ID/region, service account lacks Vertex AI User role, or Cloudinary env values missing/wrong in `functions/.env` — check `firebase functions:log` |
+| Video generated but not stored, credits refunded | Cloudinary cloud name/API key/secret wrong, or free-plan credits exhausted — check the Cloudinary console usage page |
 | Permission denied in Firestore | Rules not deployed (`firebase deploy --only firestore:rules`) |
 | Verification/reset emails not arriving | Check spam; confirm Email/Password provider is enabled in Firebase Auth |
 
 ## What stays your responsibility
 
 - Your Firebase/Google Cloud accounts, billing card and budget alerts
+- Your Cloudinary account and its free-plan usage (25 credits/month)
 - Keeping `functions/.env` secret and out of Git
 - Confirming current Veo/Gemini pricing and model availability before demos
 - Deciding Lite vs Fast as the default model (Lite is the proposed default)
