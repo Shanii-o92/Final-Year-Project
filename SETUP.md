@@ -131,6 +131,28 @@ npm run build && firebase deploy --only hosting
 
 Firebase prints your live URL, e.g. `https://vid-gen.web.app`.
 
+## No-card local test (Firebase Emulator Suite)
+
+Cloud Functions deployment needs the Blaze plan, but you can test the real
+backend on your own laptop first, with no card: the emulators run Auth,
+Firestore and the Cloud Functions locally, while the functions still call
+the real Gemini API with the key in `functions/.env`. Prompt generation and
+credits therefore work for real; Veo video generation still needs Vertex AI
+billing, so do not expect video to work in this mode.
+
+1. In `.env.local` add: `VITE_USE_EMULATORS=true`
+2. Make sure `functions/.env` has your Gemini and Cloudinary values, plus
+   `GOOGLE_CLOUD_PROJECT=<your project id>` and `VERTEX_REGION=us-central1`.
+3. Terminal 1 (project folder): `firebase.cmd emulators:start --only auth,firestore,functions`
+   (first run may download the Firestore emulator; it needs Java installed —
+   if it complains about Java, install a JDK and retry.)
+4. Terminal 2: `npm.cmd run dev`, open the site, and sign up with a fresh
+   account. Emulator accounts/data live only on your laptop and are separate
+   from your real Firebase project; the verification email is not really
+   sent, and that is fine for testing.
+5. Generate a prompt — it should come from Gemini and deduct 1 credit.
+6. When you later deploy for real, set `VITE_USE_EMULATORS=false` again.
+
 ## Step 6 — Test real mode
 
 1. Open the deployed site (or run `npm run dev` with `.env.local` filled in —

@@ -230,11 +230,24 @@ class FirebaseService implements VidGenService {
     if (!this.ready) {
       this.ready = (async () => {
         const { initializeApp } = await import('firebase/app');
-        const { getAuth } = await import('firebase/auth');
-        const { getFirestore } = await import('firebase/firestore');
-        const { getFunctions } = await import('firebase/functions');
+        const { getAuth, connectAuthEmulator } = await import('firebase/auth');
+        const { getFirestore, connectFirestoreEmulator } = await import('firebase/firestore');
+        const { getFunctions, connectFunctionsEmulator } = await import('firebase/functions');
         const app = initializeApp(firebaseConfig);
-        return { auth: getAuth(app), db: getFirestore(app), functions: getFunctions(app) };
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const functions = getFunctions(app);
+        // Local no-card testing: set VITE_USE_EMULATORS=true in .env.local and
+        // run `firebase emulators:start --only auth,firestore,functions`.
+        // Auth/Firestore data then stays on this laptop; the Cloud Functions
+        // still call the real Gemini API using functions/.env. Never enable
+        // this in a deployed build.
+        if (import.meta.env.VITE_USE_EMULATORS === 'true') {
+          connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+          connectFirestoreEmulator(db, '127.0.0.1', 8080);
+          connectFunctionsEmulator(functions, '127.0.0.1', 5001);
+        }
+        return { auth, db, functions };
       })();
     }
     return this.ready;
