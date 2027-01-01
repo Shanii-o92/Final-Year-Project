@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { PromptItem, UserProfile, VideoItem, VideoModel } from './lib/types';
 import { service, DEMO_MODE } from './lib/service';
+import { APP_VERSION } from './version';
 import { PROMPT_COST, VIDEO_COST } from './lib/credits';
 import {
   Button, CreditsPill, DemoBadge, EmptyState, ErrorBox, Field, Logo, Spinner, Toasts,
@@ -288,7 +289,7 @@ export default function App() {
       </main>
 
       <footer className="border-t border-white/10 py-5 text-center text-xs text-slate-500">
-        Vid Gen — AI-Based Video Generator · Final Year Project by Muhammad Arslan Rehmani
+        Vid Gen v{APP_VERSION} — AI-Based Video Generator · Final Year Project by Muhammad Arslan Rehmani
         {DEMO_MODE && ' · Demo mode: AI output is simulated locally, no data leaves your browser.'}
       </footer>
 
