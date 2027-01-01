@@ -9,6 +9,12 @@ The version lives in `package.json` (`"version"` field) and is shown in the
 app footer automatically. On every update: bump the version in
 `package.json`, add an entry here, then push.
 
+## 1.2.0 — 2027-01-01
+- Local emulator mode: when Veo cannot run because Google Cloud billing /
+  Vertex AI is not enabled, video generation now shows a clearly labelled
+  demo preview (processing, preview, download, library) instead of an
+  error, and charges no credits. Deployed builds never fall back.
+
 ## 1.1.4 — 2027-01-01
 - Dropdown options (model, aspect ratio, duration) now have a dark
   background with clear light text; native controls use the dark scheme.

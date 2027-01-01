@@ -45,6 +45,7 @@ const LS = {
   session: 'vidgen.demo.session',
   prompts: 'vidgen.demo.prompts',
   videos: 'vidgen.demo.videos',
+  emulatorVideos: 'vidgen.emulator.demoVideos',
 };
 
 function read<T>(key: string, fallback: T): T {
@@ -388,7 +389,20 @@ class FirebaseService implements VidGenService {
     const check = moderateText(options.prompt);
     if (!check.allowed) throw new Error(check.reason);
     onProgress(5, 'Submitting to Veo 3.1 via Vertex AI…');
-    const { videoId } = await this.call<{ videoId: string }>('generateVideo', options);
+    let videoId: string;
+    try {
+      ({ videoId } = await this.call<{ videoId: string }>('generateVideo', options));
+    } catch (err) {
+      // Local emulator mode only: if Veo cannot run because Google Cloud
+      // billing / Vertex AI is not enabled, show a clearly labelled demo
+      // preview instead of an error, so the full flow can be demonstrated.
+      // No credits are charged for the demo preview. A deployed build
+      // never falls back — it shows the real error.
+      const message = err instanceof Error ? err.message : '';
+      const setupFailure = /billing|Vertex AI|not available yet/i.test(message);
+      if (import.meta.env.VITE_USE_EMULATORS !== 'true' || !setupFailure) throw err;
+      return this.demoFallbackVideo(options, onProgress);
+    }
     const deadline = Date.now() + 10 * 60 * 1000;
     let percent = 10;
     while (Date.now() < deadline) {
@@ -409,17 +423,44 @@ class FirebaseService implements VidGenService {
     throw new Error('Video generation is taking longer than expected. Check your Library in a few minutes.');
   }
 
+  /** Emulator-only labelled demo preview when Veo billing is not enabled. */
+  private async demoFallbackVideo(
+    options: VideoOptions,
+    onProgress: (percent: number, stage: string) => void,
+  ): Promise<VideoItem> {
+    const { auth } = await this.init();
+    onProgress(10, 'Veo billing is not enabled — preparing a labelled demo preview…');
+    const videoUrl = await generateDemoVideo(options.prompt, options.aspectRatio, (p) => {
+      onProgress(Math.max(10, p), p < 60 ? 'Generating demo preview frames…' : 'Rendering demo preview…');
+    });
+    const item: VideoItem = {
+      id: `demo-${uid()}`, ownerId: auth.currentUser?.uid ?? 'emulator',
+      prompt: options.prompt, model: options.model,
+      aspectRatio: options.aspectRatio, durationSeconds: options.durationSeconds,
+      status: 'completed', demo: true, videoUrl, createdAt: Date.now(),
+    };
+    write(LS.emulatorVideos, [item, ...read<VideoItem[]>(LS.emulatorVideos, [])]);
+    onProgress(100, 'Done');
+    return item;
+  }
+
   async listVideos(): Promise<VideoItem[]> {
     const { auth, db } = await this.init();
     if (!auth.currentUser) return [];
     const { collection, query, where, getDocs } = await import('firebase/firestore');
     const snap = await getDocs(query(collection(db, 'videos'), where('ownerId', '==', auth.currentUser.uid)));
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<VideoItem, 'id'>) }))
-      .sort((a, b) => b.createdAt - a.createdAt);
+    const real = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<VideoItem, 'id'>) }));
+    const localDemo = read<VideoItem[]>(LS.emulatorVideos, [])
+      .filter((v) => v.ownerId === auth.currentUser?.uid);
+    return [...localDemo, ...real].sort((a, b) => b.createdAt - a.createdAt);
   }
 
   async deleteVideo(id: string) {
+    const localDemo = read<VideoItem[]>(LS.emulatorVideos, []);
+    if (localDemo.some((v) => v.id === id)) {
+      write(LS.emulatorVideos, localDemo.filter((v) => v.id !== id));
+      return;
+    }
     await this.call('deleteVideo', { videoId: id });
   }
 }

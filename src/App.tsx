@@ -97,7 +97,9 @@ export default function App() {
         );
         setCurrentVideo(video);
         await refreshUser();
-        notify('success', DEMO_MODE ? 'Demo preview ready.' : 'Your video is ready.');
+        notify('success', video.demo
+          ? 'Demo preview ready — Veo billing is not enabled, so no credits were charged.'
+          : 'Your video is ready.');
         navigate('preview');
       } catch (err) {
         await refreshUser();
