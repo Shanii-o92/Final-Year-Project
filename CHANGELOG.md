@@ -9,6 +9,10 @@ The version lives in `package.json` (`"version"` field) and is shown in the
 app footer automatically. On every update: bump the version in
 `package.json`, add an entry here, then push.
 
+## 1.1.4 — 2027-01-01
+- Dropdown options (model, aspect ratio, duration) now have a dark
+  background with clear light text; native controls use the dark scheme.
+
 ## 1.1.3 — 2027-01-01
 - Video credits are now charged only after Vertex AI accepts the job, so a
   billing/Vertex AI setup failure deducts nothing (no refund step needed).

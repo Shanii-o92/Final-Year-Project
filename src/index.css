@@ -2,6 +2,21 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  /* Native controls (dropdown lists, date picker, scrollbars) render dark. */
+  color-scheme: dark;
+}
+
+/* Dropdown options: dark background with clear light text on every select. */
+select option {
+  background-color: #17172b;
+  color: #f1f5f9;
+}
+select option:checked {
+  background-color: #7c3aed;
+  color: #ffffff;
+}
+
 body {
   @apply bg-ink text-slate-100 antialiased;
   background-image:
