@@ -417,8 +417,8 @@ function SignUpView({ onDone, goLogin, notify }: {
       <form onSubmit={submit} className="flex flex-col gap-4">
         {error && <ErrorBox message={error} />}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="First name" autoComplete="given-name" required value={form.firstName} onChange={set('firstName')} placeholder="Muhammad" />
-          <Field label="Last name" autoComplete="family-name" required value={form.lastName} onChange={set('lastName')} placeholder="Arslan" />
+          <Field label="First name" autoComplete="given-name" required value={form.firstName} onChange={set('firstName')} placeholder="Enter your first name" />
+          <Field label="Last name" autoComplete="family-name" required value={form.lastName} onChange={set('lastName')} placeholder="Enter your last name" />
         </div>
         <Field label="Email" type="email" autoComplete="email" required value={form.email} onChange={set('email')} placeholder="you@example.com" />
         <Field label="Password" type="password" autoComplete="new-password" required value={form.password} onChange={set('password')} placeholder="At least 6 characters" />
