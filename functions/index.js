@@ -302,6 +302,17 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
     return { videoId: videoRef.id, operationName: operation.name };
   } catch (err) {
     await refundCredits(uid, VIDEO_COST);
+    // The common setup failure (no Google Cloud billing / Vertex AI not
+    // enabled / no local credentials) should read as a clear explanation,
+    // not a generic "internal" error.
+    const detail = String(err.message || '');
+    if (/access token|credentials|billing|permission|Vertex AI error 40[13]/i.test(detail)) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Video generation is not available yet: Google Cloud billing and Vertex AI '
+        + 'are not enabled for this project. Your credits were refunded.',
+      );
+    }
     throw new HttpsError('internal', `Video generation could not start and your credits were refunded. ${err.message}`);
   }
 });
