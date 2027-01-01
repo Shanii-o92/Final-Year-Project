@@ -9,6 +9,10 @@ The version lives in `package.json` (`"version"` field) and is shown in the
 app footer automatically. On every update: bump the version in
 `package.json`, add an entry here, then push.
 
+## 1.1.2 — 2027-01-01
+- Video generation checks Google Cloud credentials before charging credits,
+  so a billing/Vertex AI setup failure deducts nothing.
+
 ## 1.1.1 — 2027-01-01
 - Video generation now shows a clear message when Google Cloud billing /
   Vertex AI is not enabled yet, instead of a generic "internal" error.

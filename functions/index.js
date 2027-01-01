@@ -242,6 +242,23 @@ async function deleteFromCloudinary(cfg, publicId) {
   }
 }
 
+/**
+ * Map the common setup failure (no Google Cloud billing / Vertex AI not
+ * enabled / no local credentials) to a clear explanation instead of a
+ * generic "internal" error. Returns null for other errors.
+ */
+function videoSetupError(err) {
+  const detail = String((err && err.message) || '');
+  if (/access token|credentials|billing|permission|Vertex AI error 40[13]/i.test(detail)) {
+    return new HttpsError(
+      'failed-precondition',
+      'Video generation is not available yet: Google Cloud billing and Vertex AI '
+      + 'are not enabled for this project. No credits were charged.',
+    );
+  }
+  return null;
+}
+
 exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
   const uid = requireAuth(request);
   const data = request.data || {};
@@ -258,11 +275,23 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
 
   const { base, model: modelId } = vertexConfig(model);
   requireCloudinary(); // fail before charging if video storage is not configured
+
+  // Get the Google Cloud access token BEFORE charging credits, so a
+  // billing/credentials setup failure never deducts anything.
+  let token;
+  try {
+    token = await vertexAccessToken();
+  } catch (err) {
+    throw videoSetupError(err) || new HttpsError(
+      'internal',
+      `Video generation could not start. No credits were charged. ${err.message}`,
+    );
+  }
+
   await deductCredits(uid, VIDEO_COST); // reserve credits
 
   const videoRef = db.collection('videos').doc();
   try {
-    const token = await vertexAccessToken();
     const res = await fetch(`${base}:predictLongRunning`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -301,14 +330,13 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
     });
     return { videoId: videoRef.id, operationName: operation.name };
   } catch (err) {
-    await refundCredits(uid, VIDEO_COST);
-    // The common setup failure (no Google Cloud billing / Vertex AI not
-    // enabled / no local credentials) should read as a clear explanation,
-    // not a generic "internal" error.
-    const detail = String(err.message || '');
-    if (/access token|credentials|billing|permission|Vertex AI error 40[13]/i.test(detail)) {
+    await refundCredits(uid, VIDEO_COST).catch((refundErr) => {
+      console.error('Credit refund failed:', refundErr.message);
+    });
+    const setupError = videoSetupError(err);
+    if (setupError) {
       throw new HttpsError(
-        'failed-precondition',
+        setupError.code,
         'Video generation is not available yet: Google Cloud billing and Vertex AI '
         + 'are not enabled for this project. Your credits were refunded.',
       );
