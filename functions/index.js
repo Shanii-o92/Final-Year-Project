@@ -91,7 +91,7 @@ exports.generatePrompt = onCall(async (request) => {
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new HttpsError('failed-precondition', 'GEMINI_API_KEY is not configured on the server.');
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
   const credits = await deductCredits(uid, PROMPT_COST);
   try {
@@ -142,12 +142,16 @@ async function vertexAccessToken() {
 }
 
 function vertexConfig(modelChoice) {
-  const project = process.env.GOOGLE_CLOUD_PROJECT;
+  // GOOGLE_CLOUD_PROJECT is reserved by Firebase (auto-populated at
+  // runtime, forbidden in .env), so .env uses VERTEX_PROJECT_ID instead.
+  const project = process.env.VERTEX_PROJECT_ID
+    || process.env.GOOGLE_CLOUD_PROJECT
+    || process.env.GCLOUD_PROJECT;
   const region = process.env.VERTEX_REGION || 'us-central1';
   const model = modelChoice === 'fast'
     ? (process.env.VEO_MODEL_FAST || 'veo-3.1-fast-generate-001')
     : (process.env.VEO_MODEL_LITE || 'veo-3.1-lite-generate-001');
-  if (!project) throw new HttpsError('failed-precondition', 'GOOGLE_CLOUD_PROJECT is not configured on the server.');
+  if (!project) throw new HttpsError('failed-precondition', 'VERTEX_PROJECT_ID is not configured on the server.');
   const base = `https://${region}-aiplatform.googleapis.com/v1/projects/${project}/locations/${region}/publishers/google/models/${model}`;
   return { base, model };
 }

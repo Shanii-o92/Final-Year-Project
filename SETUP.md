@@ -59,7 +59,7 @@ to your own accounts and billing:
 2. Copy `functions/.env.example` to **`functions/.env`** and set:
    ```
    GEMINI_API_KEY=<your key>
-   GEMINI_MODEL=gemini-2.5-flash
+   GEMINI_MODEL=gemini-3.5-flash-lite
    ```
    `functions/.env` is git-ignored. Never commit it.
 
@@ -76,9 +76,11 @@ to your own accounts and billing:
    `VEO_MODEL_LITE` / `VEO_MODEL_FAST` in `functions/.env`.
 5. Set your project in `functions/.env`:
    ```
-   GOOGLE_CLOUD_PROJECT=<your project id>
+   VERTEX_PROJECT_ID=<your project id>
    VERTEX_REGION=us-central1
    ```
+   (Do not name it `GOOGLE_CLOUD_PROJECT` in `.env` — Firebase reserves
+   that key and auto-populates it; putting it in `.env` breaks loading.)
    No storage bucket is needed: Veo returns the finished MP4 inline and the
    Cloud Function uploads it to Cloudinary (step 4).
 6. Make sure the Cloud Functions service account can use Vertex AI:
@@ -142,7 +144,8 @@ billing, so do not expect video to work in this mode.
 
 1. In `.env.local` add: `VITE_USE_EMULATORS=true`
 2. Make sure `functions/.env` has your Gemini and Cloudinary values, plus
-   `GOOGLE_CLOUD_PROJECT=<your project id>` and `VERTEX_REGION=us-central1`.
+   `VERTEX_PROJECT_ID=<your project id>` and `VERTEX_REGION=us-central1`
+   (never `GOOGLE_CLOUD_PROJECT` in `.env` — Firebase reserves that key).
 3. Terminal 1 (project folder): `firebase.cmd emulators:start --only auth,firestore,functions`
    (first run may download the Firestore emulator; it needs Java installed —
    if it complains about Java, install a JDK and retry.)
