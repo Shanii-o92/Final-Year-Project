@@ -48,6 +48,17 @@ async function deductCredits(uid, cost) {
   });
 }
 
+/** Check the balance without charging. Throws if balance is too low. */
+async function checkCredits(uid, cost) {
+  const snap = await db.collection('users').doc(uid).get();
+  if (!snap.exists) throw new HttpsError('failed-precondition', 'Profile not found. Please sign in again.');
+  const balance = snap.data().credits ?? 0;
+  if (balance < cost) {
+    throw new HttpsError('failed-precondition', `Not enough credits. This needs ${cost} but you have ${balance}.`);
+  }
+  return balance;
+}
+
 async function refundCredits(uid, cost) {
   await db.collection('users').doc(uid).update({
     credits: admin.firestore.FieldValue.increment(cost),
@@ -288,9 +299,13 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
     );
   }
 
-  await deductCredits(uid, VIDEO_COST); // reserve credits
+  // Check the balance now, but only charge after Vertex AI accepts the
+  // job — a billing/Vertex setup failure then deducts nothing at all,
+  // with no refund step to go wrong.
+  await checkCredits(uid, VIDEO_COST);
 
   const videoRef = db.collection('videos').doc();
+  let charged = false;
   try {
     const res = await fetch(`${base}:predictLongRunning`, {
       method: 'POST',
@@ -314,6 +329,10 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
     const operation = await res.json();
     if (!operation.name) throw new Error('Vertex AI did not return an operation name.');
 
+    // Vertex accepted the job: now charge the credits.
+    await deductCredits(uid, VIDEO_COST);
+    charged = true;
+
     await videoRef.set({
       ownerId: uid,
       prompt,
@@ -330,18 +349,19 @@ exports.generateVideo = onCall({ timeoutSeconds: 120 }, async (request) => {
     });
     return { videoId: videoRef.id, operationName: operation.name };
   } catch (err) {
-    await refundCredits(uid, VIDEO_COST).catch((refundErr) => {
-      console.error('Credit refund failed:', refundErr.message);
-    });
-    const setupError = videoSetupError(err);
-    if (setupError) {
-      throw new HttpsError(
-        setupError.code,
-        'Video generation is not available yet: Google Cloud billing and Vertex AI '
-        + 'are not enabled for this project. Your credits were refunded.',
-      );
+    if (charged) {
+      await refundCredits(uid, VIDEO_COST).catch((refundErr) => {
+        console.error('Credit refund failed:', refundErr.message);
+      });
     }
-    throw new HttpsError('internal', `Video generation could not start and your credits were refunded. ${err.message}`);
+    const setupError = videoSetupError(err);
+    if (setupError) throw setupError;
+    throw new HttpsError(
+      'internal',
+      charged
+        ? `Video generation could not start and your credits were refunded. ${err.message}`
+        : `Video generation could not start. No credits were charged. ${err.message}`,
+    );
   }
 });
 
